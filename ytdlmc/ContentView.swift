@@ -6,7 +6,16 @@ struct ContentView: View {
 
     @State private var urlText = ""
     @State private var isDropTargeted = false
-    @State private var showSettings = false
+    @State private var settingsSheet: SettingsSheet?
+    @State private var showDownloadFolderError = false
+    @State private var downloadFolderError = ""
+
+    private enum SettingsSheet: String, Identifiable {
+        case general
+        case cookies
+
+        var id: String { rawValue }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,9 +35,15 @@ struct ContentView: View {
                 dropOverlay
             }
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
+        .sheet(item: $settingsSheet) { sheet in
+            SettingsView(cookiesOnly: sheet == .cookies)
                 .environment(manager)
+        }
+        .alert("Can’t Open Download Folder", isPresented: $showDownloadFolderError) {
+            Button("Choose Folder…", action: chooseDownloadFolder)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(downloadFolderError)
         }
         .onAppear {
             manager.autoUpdateYTDLPIfNeeded()
@@ -162,7 +177,12 @@ struct ContentView: View {
             .foregroundStyle(.blue)
 
             Button {
-                manager.openDownloadFolder()
+                do {
+                    try manager.openDownloadFolder()
+                } catch {
+                    downloadFolderError = error.localizedDescription
+                    showDownloadFolderError = true
+                }
             } label: {
                 Image(systemName: "arrow.right.circle")
             }
@@ -175,7 +195,7 @@ struct ContentView: View {
                 .frame(height: 16)
 
             Button {
-                showSettings = true
+                settingsSheet = .general
             } label: {
                 Image(systemName: "gear")
             }
@@ -249,7 +269,9 @@ struct ContentView: View {
                         onOpen: { manager.openFile(item) },
                         onReveal: { manager.revealInFinder(item) },
                         onShare: { manager.shareFile(item) },
-                        onGrantAccess: { manager.openFullDiskAccessSettings() }
+                        onGrantAccess: { manager.openFullDiskAccessSettings() },
+                        onCookieSettings: { settingsSheet = .cookies },
+                        onChooseDownloadFolder: chooseDownloadFolder
                     )
                     .transition(.asymmetric(
                         insertion: .move(edge: .top).combined(with: .opacity),
@@ -343,9 +365,9 @@ struct ContentView: View {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.message = "Choose where to save downloaded videos"
-        panel.directoryURL = URL(fileURLWithPath: manager.downloadPath)
+        panel.directoryURL = URL(fileURLWithPath: (manager.downloadPath as NSString).expandingTildeInPath)
         if panel.runModal() == .OK, let url = panel.url {
-            manager.downloadPath = url.path()
+            manager.downloadPath = url.path
             manager.saveSettings()
         }
     }

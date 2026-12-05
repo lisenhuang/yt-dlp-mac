@@ -9,6 +9,8 @@ struct DownloadRowView: View {
     let onReveal: () -> Void
     let onShare: () -> Void
     let onGrantAccess: () -> Void
+    let onCookieSettings: () -> Void
+    let onChooseDownloadFolder: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -66,8 +68,8 @@ struct DownloadRowView: View {
                 mergingView
             case .completed:
                 completedView
-            case .failed(let message):
-                failedView(message: message)
+            case .failed(let message, let recovery):
+                failedView(message: message, recovery: recovery)
             case .cancelled:
                 cancelledView
             }
@@ -252,20 +254,29 @@ struct DownloadRowView: View {
         }
     }
 
-    private func failedView(message: String) -> some View {
-        let isPermissionError = DownloadManager.isCookiePermissionError(message)
-        return VStack(alignment: .leading, spacing: 6) {
+    private func failedView(message: String, recovery: DownloadRecovery?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.red)
                 .lineLimit(2)
+                .help(message)
 
-            if isPermissionError {
-                Text("Grant Full Disk Access to yt-dlp-mac, then fully quit (⌘Q) and reopen the app. (Adding the yt-dlp binary alone won't work.)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Group {
+                switch recovery {
+                case .fullDiskAccess:
+                    Text("Grant Full Disk Access to the yt-dlp-mac app, then fully quit (⌘Q), reopen it, and retry.")
+                case .cookies(let hint):
+                    Text(hint)
+                case .downloadFolder:
+                    Text("Check the folder permissions or choose a different download folder, then retry.")
+                case nil:
+                    EmptyView()
+                }
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
                 Button(action: onRetry) {
@@ -275,14 +286,27 @@ struct DownloadRowView: View {
                 .font(.caption)
                 .foregroundStyle(.blue)
 
-                if isPermissionError {
-                    Button(action: onGrantAccess) {
-                        Label("Open Full Disk Access", systemImage: "lock.open")
+                Group {
+                    switch recovery {
+                    case .fullDiskAccess:
+                        Button(action: onGrantAccess) {
+                            Label("Open Full Disk Access", systemImage: "lock.open")
+                        }
+                    case .cookies:
+                        Button(action: onCookieSettings) {
+                            Label("Cookie Settings…", systemImage: "gear")
+                        }
+                    case .downloadFolder:
+                        Button(action: onChooseDownloadFolder) {
+                            Label("Choose Folder…", systemImage: "folder")
+                        }
+                    case nil:
+                        EmptyView()
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.blue)
                 }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.blue)
 
                 Button(action: onRemove) {
                     Label("Remove", systemImage: "trash")
