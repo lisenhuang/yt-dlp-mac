@@ -890,6 +890,8 @@ final class DownloadManager {
             }
             guard canStartProcess, !Task.isCancelled else { return }
 
+            let processExited = AsyncStream<Void>.makeStream()
+            process.terminationHandler = { _ in processExited.continuation.finish() }
             do {
                 try process.run()
             } catch {
@@ -925,66 +927,69 @@ final class DownloadManager {
             let state = ProcessOutputState()
             let stdoutClosed = AsyncStream<Void>.makeStream()
 
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if data.isEmpty {
-                    handle.readabilityHandler = nil
-                    for line in state.flushBuffer() {
-                        if let path = Self.parseLine(line).filePath {
+            DispatchQueue.global(qos: .utility).async {
+                let handle = pipe.fileHandleForReading
+                while true {
+                    let data = handle.availableData
+                    guard !data.isEmpty else { break }
+                    guard let str = String(data: data, encoding: .utf8) else { continue }
+
+                    let lines = state.appendToBuffer(str)
+                    for line in lines {
+                        let parsed = Self.parseLine(line)
+                        if let path = parsed.filePath {
                             state.lastFilePath = path
                         }
-                    }
-                    stdoutClosed.continuation.finish()
-                    return
-                }
-                guard let str = String(data: data, encoding: .utf8) else { return }
 
-                let lines = state.appendToBuffer(str)
-                for line in lines {
-                    let parsed = Self.parseLine(line)
-                    if let path = parsed.filePath {
+                        // Parsing happens on this background reader thread. Hop to the
+                        // main actor on any stage/merge transition, or on a rate-limited
+                        // progress tick (~4/sec) that carries the latest progress, speed,
+                        // ETA and file size together. This avoids the per-line flood that
+                        // saturates the UI thread while keeping the live stats fresh.
+                        let hasStageChange = parsed.isMerging || parsed.stage != nil
+                        let emitProgress = parsed.progress.map { state.shouldEmitProgress($0) } ?? false
+                        guard hasStageChange || emitProgress else { continue }
+
+                        Task { @MainActor in
+                            guard item.activityToken == activityToken, item.status.isActive else { return }
+                            if emitProgress, let p = parsed.progress {
+                                item.progress = p
+                            }
+                            if let s = parsed.speed { item.speed = s }
+                            if let e = parsed.eta { item.eta = e }
+                            if let f = parsed.fileSize { item.fileSize = f }
+                            if parsed.isMerging {
+                                item.status = .merging
+                                item.downloadStage = "Merging video & audio…"
+                                item.progress = 0.95
+                            }
+                            if let stage = parsed.stage {
+                                item.downloadStage = stage
+                            }
+                        }
+                    }
+                }
+                for line in state.flushBuffer() {
+                    if let path = Self.parseLine(line).filePath {
                         state.lastFilePath = path
                     }
+                }
+                stdoutClosed.continuation.finish()
+            }
 
-                    // Parsing happens on this background reader thread. Hop to the
-                    // main actor on any stage/merge transition, or on a rate-limited
-                    // progress tick (~4/sec) that carries the latest progress, speed,
-                    // ETA and file size together. This avoids the per-line flood that
-                    // saturates the UI thread while keeping the live stats fresh.
-                    let hasStageChange = parsed.isMerging || parsed.stage != nil
-                    let emitProgress = parsed.progress.map { state.shouldEmitProgress($0) } ?? false
-                    guard hasStageChange || emitProgress else { continue }
-
-                    Task { @MainActor in
-                        guard item.activityToken == activityToken else { return }
-                        if emitProgress, let p = parsed.progress {
-                            item.progress = p
-                        }
-                        if let s = parsed.speed { item.speed = s }
-                        if let e = parsed.eta { item.eta = e }
-                        if let f = parsed.fileSize { item.fileSize = f }
-                        if parsed.isMerging {
-                            item.status = .merging
-                            item.downloadStage = "Merging video & audio…"
-                            item.progress = 0.95
-                        }
-                        if let stage = parsed.stage {
-                            item.downloadStage = stage
-                        }
-                    }
+            async let errorData: Data = withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: errorPipe.fileHandleForReading.readDataToEndOfFile())
                 }
             }
 
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                process.terminationHandler = { _ in
-                    continuation.resume()
-                }
-            }
+            for await _ in processExited.stream {}
             // A fast process can exit while the stdout reader still has the destination line.
             for await _ in stdoutClosed.stream {}
+            guard !Task.isCancelled else { return }
 
             let exitCode = process.terminationStatus
-            let errData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = await errorData
             let errStr = String(data: errData, encoding: .utf8) ?? ""
             if exitCode != 0 {
                 let lines = errStr.components(separatedBy: .newlines)
