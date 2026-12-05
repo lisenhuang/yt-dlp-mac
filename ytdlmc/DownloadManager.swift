@@ -34,6 +34,13 @@ struct BrowserCookieExportResult: Sendable {
     var errorMessage: String?
 }
 
+nonisolated struct DownloadPreparationError: LocalizedError, Sendable {
+    let message: String
+    let recovery: DownloadRecovery
+
+    var errorDescription: String? { message }
+}
+
 enum CookieSource: String, CaseIterable, Identifiable {
     case none = "None"
     case browser = "From Browser"
@@ -125,6 +132,7 @@ final class DownloadManager {
     nonisolated static let lastBrowserCookieReadAtDefaultsKey = "lastBrowserCookieReadAt"
     nonisolated static let browserCookiesPreviewDefaultsKey = "browserCookiesPreview"
     nonisolated static let browserCookiesCachedAtDefaultsKey = "browserCookiesCachedAt"
+    private static let literalPathsDefaultsKey = "storesLiteralFilePaths"
 
     nonisolated static var bundledYTDLPDirectory: String {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -141,10 +149,13 @@ final class DownloadManager {
 
     init() {
         let defaults = UserDefaults.standard
-        let home = FileManager.default.homeDirectoryForCurrentUser.path()
-        self.downloadPath = defaults.string(forKey: "downloadPath") ?? "\(home)/Downloads"
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let savedDownloadPath = defaults.string(forKey: "downloadPath") ?? "\(home)/Downloads"
+        let savedCookiesPath = defaults.string(forKey: "cookiesPath") ?? ""
+        let usesLiteralPaths = defaults.bool(forKey: Self.literalPathsDefaultsKey)
+        self.downloadPath = usesLiteralPaths ? savedDownloadPath : Self.restoreLegacyPath(savedDownloadPath)
         self.ytdlpPath = defaults.string(forKey: "ytdlpPath") ?? ""
-        self.cookiesPath = defaults.string(forKey: "cookiesPath") ?? ""
+        self.cookiesPath = usesLiteralPaths ? savedCookiesPath : Self.restoreLegacyPath(savedCookiesPath)
         self.cookieSource = CookieSource(rawValue: defaults.string(forKey: "cookieSource") ?? "") ?? .none
         self.cookiesBrowser = BrowserChoice(rawValue: defaults.string(forKey: "cookiesBrowser") ?? "") ?? .chrome
         self.maxConcurrentDownloads = max(1, defaults.integer(forKey: "maxConcurrent") == 0 ? 3 : defaults.integer(forKey: "maxConcurrent"))
@@ -178,6 +189,7 @@ final class DownloadManager {
 
     func saveSettings() {
         let defaults = UserDefaults.standard
+        defaults.set(true, forKey: Self.literalPathsDefaultsKey)
         defaults.set(downloadPath, forKey: "downloadPath")
         defaults.set(ytdlpPath, forKey: "ytdlpPath")
         defaults.set(cookiesPath, forKey: "cookiesPath")
@@ -191,6 +203,20 @@ final class DownloadManager {
         defaults.set(browserCookiesCachedAt?.timeIntervalSince1970, forKey: Self.browserCookiesCachedAtDefaultsKey)
         ytdlpFound = FileManager.default.isExecutableFile(atPath: ytdlpPath)
         ytdlpSetupStatus = ytdlpFound ? .ready : .unknown
+    }
+
+    /// Older folder and cookie pickers saved percent-encoded URL paths.
+    nonisolated static func restoreLegacyPath(_ path: String) -> String {
+        let fileManager = FileManager.default
+        guard path.hasPrefix("/"),
+              let decodedPath = path.removingPercentEncoding,
+              decodedPath != path,
+              !fileManager.fileExists(atPath: path),
+              fileManager.fileExists(atPath: decodedPath)
+        else {
+            return path
+        }
+        return decodedPath
     }
 
     func copyDiagnosticsLog() {
@@ -312,11 +338,69 @@ final class DownloadManager {
         case .browser:
             return ["--cookies-from-browser", browser.rawValue]
         case .file:
-            if !filePath.isEmpty && FileManager.default.fileExists(atPath: filePath) {
-                return ["--cookies", filePath]
-            }
-            return []
+            return ["--cookies", filePath]
         }
+    }
+
+    nonisolated static func prepareDownloadFolder(
+        at path: String,
+        requireWritable: Bool = true
+    ) throws(DownloadPreparationError) -> URL {
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DownloadPreparationError(message: "Choose a folder for downloaded videos.", recovery: .downloadFolder)
+        }
+
+        let folder = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: folder.path, isDirectory: &isDirectory) {
+            guard isDirectory.boolValue else {
+                throw DownloadPreparationError(
+                    message: "The download path points to a file: \(folder.path)",
+                    recovery: .downloadFolder
+                )
+            }
+        } else {
+            do {
+                try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                throw DownloadPreparationError(
+                    message: "Couldn’t create the download folder at \(folder.path). \(error.localizedDescription)",
+                    recovery: .downloadFolder
+                )
+            }
+        }
+
+        if requireWritable && !fileManager.isWritableFile(atPath: folder.path) {
+            throw DownloadPreparationError(
+                message: "The app can’t write to the download folder: \(folder.path)",
+                recovery: .downloadFolder
+            )
+        }
+        return folder
+    }
+
+    nonisolated static func prepareCookieFile(at path: String) throws(DownloadPreparationError) -> String {
+        let recovery = DownloadRecovery.cookies(
+            hint: "Select a fresh cookies.txt file or switch to From Browser, then retry."
+        )
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DownloadPreparationError(message: "No cookies file is selected.", recovery: recovery)
+        }
+
+        let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        let resolvedFile = file.resolvingSymlinksInPath()
+        let values = try? resolvedFile.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values?.isRegularFile == true,
+              let size = values?.fileSize, size > 0,
+              FileManager.default.isReadableFile(atPath: file.path)
+        else {
+            throw DownloadPreparationError(
+                message: "The cookies file is missing, empty, or unreadable: \(file.path)",
+                recovery: recovery
+            )
+        }
+        return file.path
     }
 
     // MARK: - Full Disk Access
@@ -378,8 +462,8 @@ final class DownloadManager {
     nonisolated static func isCookiePermissionError(_ message: String) -> Bool {
         let lowered = message.lowercased()
         let isPermissionDenied = lowered.contains("operation not permitted")
-            || lowered.contains("errno 1")      // EPERM
-            || lowered.contains("errno 13")     // EACCES
+            || lowered.contains("[errno 1]")    // EPERM
+            || lowered.contains("[errno 13]")   // EACCES
             || lowered.contains("permission denied")
         let mentionsSafariCookieStore = lowered.contains("binarycookies")
             || lowered.contains("library/cookies")
@@ -678,8 +762,14 @@ final class DownloadManager {
         }
     }
 
-    func openDownloadFolder() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: downloadPath))
+    func openDownloadFolder() throws(DownloadPreparationError) {
+        let folder = try Self.prepareDownloadFolder(at: downloadPath, requireWritable: false)
+        guard NSWorkspace.shared.open(folder) else {
+            throw DownloadPreparationError(
+                message: "Finder couldn’t open the download folder at \(folder.path).",
+                recovery: .downloadFolder
+            )
+        }
     }
 
     // MARK: - Download Execution
@@ -701,19 +791,47 @@ final class DownloadManager {
 
         let url = item.url
         let ytdlp = self.ytdlpPath
-        let dest = self.downloadPath
+        let downloadPath = self.downloadPath
         let cookieSrc = self.cookieSource
         let cookieBrowser = self.cookiesBrowser
-        let cookieFile = self.cookiesPath
+        let configuredCookiePath = self.cookiesPath
         let formatStr = item.quality.formatString
         let outputFmt = item.quality.outputFormat
         let isAudioOnly = item.quality == .audioOnly
 
-        if cookieSrc == .browser {
-            noteBrowserCookiesRead()
-        }
-
         let workerTask = Task.detached {
+            guard !Task.isCancelled else { return }
+            let dest: String
+            let cookieFile: String
+            do throws(DownloadPreparationError) {
+                dest = try Self.prepareDownloadFolder(at: downloadPath).path
+                cookieFile = cookieSrc == .file ? try Self.prepareCookieFile(at: configuredCookiePath) : configuredCookiePath
+            } catch {
+                await MainActor.run {
+                    guard item.activityToken == activityToken else { return }
+                    item.title = "Download couldn’t start"
+                    item.status = .failed(error.message, recovery: error.recovery)
+                    self.appendDiagnosticsEntry(
+                        title: item.title,
+                        url: url,
+                        message: error.message,
+                        cookieSource: cookieSrc,
+                        cookieBrowser: cookieBrowser,
+                        cookieFile: configuredCookiePath
+                    )
+                    item.workerTask = nil
+                    self.startNextDownloads()
+                }
+                return
+            }
+
+            let canFetchMetadata = await MainActor.run {
+                guard item.activityToken == activityToken else { return false }
+                if cookieSrc == .browser { self.noteBrowserCookiesRead() }
+                return true
+            }
+            guard canFetchMetadata, !Task.isCancelled else { return }
+
             // Read cookies straight from the browser on every download (exactly
             // like `yt-dlp --cookies-from-browser …`) so YouTube always sees a
             // fresh, unexpired session. We deliberately do NOT reuse an exported
@@ -755,7 +873,8 @@ final class DownloadManager {
                 "--newline",
                 "--no-colors",
                 "--no-overwrites",
-                "-o", "\(dest)/%(title)s_%(timestamp>%Y%m%d_%H%M%S)s.%(ext)s",
+                "-P", dest,
+                "-o", "%(title)s_%(timestamp>%Y%m%d_%H%M%S)s.%(ext)s",
             ]
             if !isAudioOnly {
                 args += ["--merge-output-format", outputFmt]
@@ -771,6 +890,8 @@ final class DownloadManager {
             }
             guard canStartProcess, !Task.isCancelled else { return }
 
+            let processExited = AsyncStream<Void>.makeStream()
+            process.terminationHandler = { _ in processExited.continuation.finish() }
             do {
                 try process.run()
             } catch {
@@ -804,71 +925,76 @@ final class DownloadManager {
             }
 
             let state = ProcessOutputState()
+            let stdoutClosed = AsyncStream<Void>.makeStream()
 
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                guard !data.isEmpty, let str = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.global(qos: .utility).async {
+                let handle = pipe.fileHandleForReading
+                while true {
+                    let data = handle.availableData
+                    guard !data.isEmpty else { break }
+                    guard let str = String(data: data, encoding: .utf8) else { continue }
 
-                let lines = state.appendToBuffer(str)
-                for line in lines {
-                    let parsed = Self.parseLine(line)
-                    if let path = parsed.filePath {
-                        state.lastFilePath = path
-                    }
-
-                    // Parsing happens on this background reader thread. Hop to the
-                    // main actor on any stage/merge transition, or on a rate-limited
-                    // progress tick (~4/sec) that carries the latest progress, speed,
-                    // ETA and file size together. This avoids the per-line flood that
-                    // saturates the UI thread while keeping the live stats fresh.
-                    let hasStageChange = parsed.isMerging || parsed.stage != nil
-                    let emitProgress = parsed.progress.map { state.shouldEmitProgress($0) } ?? false
-                    guard hasStageChange || emitProgress else { continue }
-
-                    Task { @MainActor in
-                        guard item.activityToken == activityToken else { return }
-                        if emitProgress, let p = parsed.progress {
-                            item.progress = p
+                    let lines = state.appendToBuffer(str)
+                    for line in lines {
+                        let parsed = Self.parseLine(line)
+                        if let path = parsed.filePath {
+                            state.lastFilePath = path
                         }
-                        if let s = parsed.speed { item.speed = s }
-                        if let e = parsed.eta { item.eta = e }
-                        if let f = parsed.fileSize { item.fileSize = f }
-                        if parsed.isMerging {
-                            item.status = .merging
-                            item.downloadStage = "Merging video & audio…"
-                            item.progress = 0.95
-                        }
-                        if let stage = parsed.stage {
-                            item.downloadStage = stage
-                        }
-                    }
-                }
-            }
 
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                process.terminationHandler = { _ in
-                    pipe.fileHandleForReading.readabilityHandler = nil
-                    let remaining = pipe.fileHandleForReading.readDataToEndOfFile()
-                    if let str = String(data: remaining, encoding: .utf8), !str.isEmpty {
-                        let lines = state.appendToBuffer(str) + state.flushBuffer()
-                        for line in lines {
-                            let parsed = Self.parseLine(line)
-                            if let path = parsed.filePath {
-                                state.lastFilePath = path
+                        // Parsing happens on this background reader thread. Hop to the
+                        // main actor on any stage/merge transition, or on a rate-limited
+                        // progress tick (~4/sec) that carries the latest progress, speed,
+                        // ETA and file size together. This avoids the per-line flood that
+                        // saturates the UI thread while keeping the live stats fresh.
+                        let hasStageChange = parsed.isMerging || parsed.stage != nil
+                        let emitProgress = parsed.progress.map { state.shouldEmitProgress($0) } ?? false
+                        guard hasStageChange || emitProgress else { continue }
+
+                        Task { @MainActor in
+                            guard item.activityToken == activityToken, item.status.isActive else { return }
+                            if emitProgress, let p = parsed.progress {
+                                item.progress = p
+                            }
+                            if let s = parsed.speed { item.speed = s }
+                            if let e = parsed.eta { item.eta = e }
+                            if let f = parsed.fileSize { item.fileSize = f }
+                            if parsed.isMerging {
+                                item.status = .merging
+                                item.downloadStage = "Merging video & audio…"
+                                item.progress = 0.95
+                            }
+                            if let stage = parsed.stage {
+                                item.downloadStage = stage
                             }
                         }
                     }
-                    continuation.resume()
+                }
+                for line in state.flushBuffer() {
+                    if let path = Self.parseLine(line).filePath {
+                        state.lastFilePath = path
+                    }
+                }
+                stdoutClosed.continuation.finish()
+            }
+
+            async let errorData: Data = withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: errorPipe.fileHandleForReading.readDataToEndOfFile())
                 }
             }
 
+            for await _ in processExited.stream {}
+            // A fast process can exit while the stdout reader still has the destination line.
+            for await _ in stdoutClosed.stream {}
+            guard !Task.isCancelled else { return }
+
             let exitCode = process.terminationStatus
-            let errData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = await errorData
             let errStr = String(data: errData, encoding: .utf8) ?? ""
             if exitCode != 0 {
-                state.errorMessage = errStr
-                    .components(separatedBy: .newlines)
-                    .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+                let lines = errStr.components(separatedBy: .newlines)
+                state.errorMessage = lines.last(where: { $0.hasPrefix("ERROR:") })
+                    ?? lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
             }
 
             let finalPath = state.lastFilePath
@@ -893,7 +1019,11 @@ final class DownloadManager {
                     self.sendNotification(title: "Download Complete", body: item.title)
                 } else if item.status != .cancelled {
                     let message = finalError ?? "yt-dlp exited with code \(exitCode)"
-                    item.status = .failed(message)
+                    let safariPermissionDenied = errStr.components(separatedBy: .newlines)
+                        .contains(where: Self.isCookiePermissionError)
+                    let recovery = Self.recoveryForDownloadError(message, cookieSource: cookieSrc)
+                        ?? (safariPermissionDenied ? .fullDiskAccess : nil)
+                    item.status = .failed(message, recovery: recovery)
                     self.appendDiagnosticsEntry(
                         title: item.title,
                         url: item.url,
@@ -1061,7 +1191,14 @@ final class DownloadManager {
         urlHint: String
     ) -> BrowserCookieExportResult {
         let parentDirectory = URL(fileURLWithPath: outputPath).deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+        } catch {
+            return BrowserCookieExportResult(
+                cookieText: nil,
+                errorMessage: "Couldn’t create the cookie preview folder at \(parentDirectory.path). \(error.localizedDescription)"
+            )
+        }
 
         let process = Process()
         let errorPipe = Pipe()
@@ -1167,28 +1304,47 @@ final class DownloadManager {
     }
 
     nonisolated static func failureHint(message: String, cookieSource: CookieSource) -> String? {
-        let lowered = message.lowercased()
-
-        if isCookiePermissionError(message) {
+        switch recoveryForDownloadError(message, cookieSource: cookieSource) {
+        case .fullDiskAccess:
             return "macOS blocked this app from reading the browser's cookies. Open System Settings → Privacy & Security → Full Disk Access, add and enable \"yt-dlp-mac\", then FULLY QUIT (⌘Q) and reopen the app — the permission only applies to a freshly launched app. Granting access to the yt-dlp binary alone does not work: macOS checks the app that launches yt-dlp, so the app itself needs the permission. Safari in particular keeps its cookies in a protected location, so Full Disk Access is required."
+        case .cookies(let hint):
+            return hint
+        case .downloadFolder:
+            return "Check the download folder permissions or choose a different folder before retrying."
+        case nil:
+            return nil
+        }
+    }
+
+    nonisolated static func recoveryForDownloadError(_ message: String, cookieSource: CookieSource) -> DownloadRecovery? {
+        let lowered = message.lowercased()
+        if lowered.contains("unable to create directory") || lowered.contains("unable to open for writing") {
+            return .downloadFolder
+        }
+        if isCookiePermissionError(message) {
+            return .fullDiskAccess
         }
 
-        if lowered.contains("403") || lowered.contains("forbidden") {
-            switch cookieSource {
-            case .browser:
-                return "This often means the browser session is no longer logged in or YouTube blocked the current request. Close and reopen the browser, confirm you can play the video there, then retry."
-            case .file:
-                return "This often means the exported cookies file is stale. Re-export cookies.txt and select it again in Settings before retrying."
-            case .none:
-                return "This often needs cookies. Switch Cookie Source to From Browser in Settings and retry."
-            }
-        }
+        let networkBlock = lowered.contains("http error 403") || lowered.contains("403 forbidden")
+        let authenticationRequired = [
+            "sign in to", "log in to", "login required", "age-restricted", "confirm your age", "private video",
+        ].contains { lowered.contains($0) }
+        let cookiesUnavailable = [
+            "cookie database", "cookies database", "cookie file", "cookies file", "no cookies",
+            "cookies are no longer valid", "cookies have expired", "expired cookies",
+            "failed to load cookies", "could not read cookies", "failed to decrypt cookies",
+        ].contains { lowered.contains($0) }
+        guard networkBlock || authenticationRequired || cookiesUnavailable else { return nil }
 
-        if lowered.contains("sign in") || lowered.contains("age-restricted") || lowered.contains("private") {
-            return "This video likely needs an authenticated session. Using From Browser is the most reliable option."
+        switch cookieSource {
+        case .browser:
+            return .cookies(hint: "Confirm you’re signed in and can play the video in the selected browser, then retry to read its cookies again. You can change the browser in Cookie Settings.")
+        case .file:
+            let replacement = "Select a fresh cookies.txt file or switch to From Browser, then retry."
+            return .cookies(hint: networkBlock ? "This often means the exported cookies file is stale. \(replacement)" : replacement)
+        case .none:
+            return .cookies(hint: "Choose From Browser in Cookie Settings and select a browser where you’re signed in to YouTube, then retry.")
         }
-
-        return nil
     }
 
     // MARK: - Notifications

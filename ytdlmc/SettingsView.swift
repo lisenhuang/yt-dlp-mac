@@ -8,10 +8,58 @@ struct SettingsView: View {
     @State private var didCopyCookieContent = false
     @State private var fdaStatus: FullDiskAccessStatus = .unknown
 
+    private let cookiesOnly: Bool
+
+    init(cookiesOnly: Bool = false) {
+        self.cookiesOnly = cookiesOnly
+    }
+
     var body: some View {
+        Group {
+            if cookiesOnly {
+                Form { cookiesSection }
+            } else {
+                fullSettingsForm
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 480)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+        .sheet(isPresented: $showCookiePreviewSheet) {
+            cookiePreviewSheet
+        }
+        .onAppear { fdaStatus = DownloadManager.safariCookieAccess() }
+        .onChange(of: manager.downloadPath) { _, _ in manager.saveSettings() }
+        .onChange(of: manager.ytdlpPath) { _, _ in manager.saveSettings() }
+        .onChange(of: manager.cookiesPath) { _, _ in manager.saveSettings() }
+        .onChange(of: manager.cookieSource) { _, newValue in
+            if newValue != .browser {
+                manager.invalidateBrowserCookiesCache()
+            } else {
+                manager.saveSettings()
+            }
+        }
+        .onChange(of: manager.cookiesBrowser) { _, _ in
+            manager.invalidateBrowserCookiesCache()
+            fdaStatus = DownloadManager.safariCookieAccess()
+        }
+        .onChange(of: manager.maxConcurrentDownloads) { _, _ in manager.saveSettings() }
+        .onChange(of: manager.selectedQuality) { _, _ in manager.saveSettings() }
+        .onChange(of: manager.browserCookiesPreview) { _, newValue in
+            if !newValue.isEmpty {
+                showCookiePreviewSheet = true
+            }
+        }
+    }
+
+    private var fullSettingsForm: some View {
         @Bindable var manager = manager
 
-        Form {
+        return Form {
             Section("General") {
                 HStack {
                     TextField("Download Folder", text: $manager.downloadPath)
@@ -120,84 +168,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Cookies") {
-                Picker("Cookie Source", selection: $manager.cookieSource) {
-                    ForEach(CookieSource.allCases) { source in
-                        Text(source.rawValue).tag(source)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                switch manager.cookieSource {
-                case .none:
-                    Text("No cookies — some age-restricted or private videos may not work.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                case .browser:
-                    Picker("Browser", selection: $manager.cookiesBrowser) {
-                        ForEach(BrowserChoice.allCases) { browser in
-                            Label(browser.displayName, systemImage: browser.icon)
-                                .tag(browser)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Text("yt-dlp reads cookies directly from the selected browser on every download, so YouTube always sees a fresh, logged-in session. The browser may ask for permission on first use.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    if manager.cookiesBrowser == .safari {
-                        fullDiskAccessNote
-                    }
-
-                    if let cachedAt = manager.browserCookiesCachedAt {
-                        Text("Last cookie preview: \(cachedAt.formatted(date: .abbreviated, time: .standard))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    HStack {
-                        Button {
-                            didCopyCookieContent = false
-                            if manager.browserCookiesPreview.isEmpty {
-                                manager.fetchBrowserCookiesPreview()
-                            } else {
-                                showCookiePreviewSheet = true
-                            }
-                        } label: {
-                            if manager.isFetchingBrowserCookiesPreview {
-                                Label("Reading Cookies...", systemImage: "hourglass")
-                            } else {
-                                Text("View Cookie Content")
-                            }
-                        }
-                        .disabled(manager.isFetchingBrowserCookiesPreview)
-
-                        Spacer()
-                    }
-
-                    if !manager.browserCookiesPreviewError.isEmpty {
-                        Text(manager.browserCookiesPreviewError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-
-                case .file:
-                    HStack {
-                        TextField("Cookies File", text: $manager.cookiesPath)
-                            .textFieldStyle(.roundedBorder)
-
-                        Button("Browse…") {
-                            chooseCookiesFile()
-                        }
-                    }
-
-                    Text("Use a manually exported cookies.txt file. If downloads start failing with 403 or Forbidden, you usually need to export a fresh file and select it again here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            cookiesSection
 
             Section("Diagnostics") {
                 HStack {
@@ -233,36 +204,86 @@ struct SettingsView: View {
                 LabeledContent("App Version", value: Self.appVersion)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 520, height: 480)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+    }
+
+    private var cookiesSection: some View {
+        @Bindable var manager = manager
+        return Section("Cookies") {
+            Picker("Cookie Source", selection: $manager.cookieSource) {
+                ForEach(CookieSource.allCases) { source in
+                    Text(source.rawValue).tag(source)
+                }
             }
-        }
-        .sheet(isPresented: $showCookiePreviewSheet) {
-            cookiePreviewSheet
-        }
-        .onAppear { fdaStatus = DownloadManager.safariCookieAccess() }
-        .onChange(of: manager.downloadPath) { _, _ in manager.saveSettings() }
-        .onChange(of: manager.ytdlpPath) { _, _ in manager.saveSettings() }
-        .onChange(of: manager.cookiesPath) { _, _ in manager.saveSettings() }
-        .onChange(of: manager.cookieSource) { _, newValue in
-            if newValue != .browser {
-                manager.invalidateBrowserCookiesCache()
-            } else {
-                manager.saveSettings()
-            }
-        }
-        .onChange(of: manager.cookiesBrowser) { _, _ in
-            manager.invalidateBrowserCookiesCache()
-            fdaStatus = DownloadManager.safariCookieAccess()
-        }
-        .onChange(of: manager.maxConcurrentDownloads) { _, _ in manager.saveSettings() }
-        .onChange(of: manager.selectedQuality) { _, _ in manager.saveSettings() }
-        .onChange(of: manager.browserCookiesPreview) { _, newValue in
-            if !newValue.isEmpty {
-                showCookiePreviewSheet = true
+            .pickerStyle(.segmented)
+
+            switch manager.cookieSource {
+            case .none:
+                Text("No cookies — some age-restricted or private videos may not work.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+            case .browser:
+                Picker("Browser", selection: $manager.cookiesBrowser) {
+                    ForEach(BrowserChoice.allCases) { browser in
+                        Label(browser.displayName, systemImage: browser.icon)
+                            .tag(browser)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Text("Sign in to YouTube in the selected browser. The app reads its cookies on every download and retry. The browser may ask for permission on first use.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if manager.cookiesBrowser == .safari {
+                    fullDiskAccessNote
+                }
+
+                if let cachedAt = manager.browserCookiesCachedAt {
+                    Text("Last cookie preview: \(cachedAt.formatted(date: .abbreviated, time: .standard))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    Button {
+                        didCopyCookieContent = false
+                        if manager.browserCookiesPreview.isEmpty {
+                            manager.fetchBrowserCookiesPreview()
+                        } else {
+                            showCookiePreviewSheet = true
+                        }
+                    } label: {
+                        if manager.isFetchingBrowserCookiesPreview {
+                            Label("Reading Cookies...", systemImage: "hourglass")
+                        } else {
+                            Text("View Cookie Content")
+                        }
+                    }
+                    .disabled(manager.isFetchingBrowserCookiesPreview)
+
+                    Spacer()
+                }
+
+                if !manager.browserCookiesPreviewError.isEmpty {
+                    Text(manager.browserCookiesPreviewError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+            case .file:
+                HStack {
+                    TextField("Cookies File", text: $manager.cookiesPath)
+                        .textFieldStyle(.roundedBorder)
+
+                    Button("Browse…") {
+                        chooseCookiesFile()
+                    }
+                }
+
+                Text("Use a manually exported cookies.txt file. If downloads start failing with 403 or Forbidden, you usually need to export a fresh file and select it again here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -354,7 +375,7 @@ struct SettingsView: View {
         panel.canCreateDirectories = true
         panel.message = "Choose where to save downloaded videos"
         if panel.runModal() == .OK, let url = panel.url {
-            manager.downloadPath = url.path()
+            manager.downloadPath = url.path
             manager.saveSettings()
         }
     }
@@ -381,7 +402,7 @@ struct SettingsView: View {
         panel.allowedContentTypes = [.text, .plainText]
         panel.message = "Select your cookies.txt file"
         if panel.runModal() == .OK, let url = panel.url {
-            manager.cookiesPath = url.path()
+            manager.cookiesPath = url.path
             manager.saveSettings()
         }
     }

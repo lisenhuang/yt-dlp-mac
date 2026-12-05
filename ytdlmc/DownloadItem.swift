@@ -1,12 +1,18 @@
 import Foundation
 
+nonisolated enum DownloadRecovery: Equatable, Sendable {
+    case downloadFolder
+    case cookies(hint: String)
+    case fullDiskAccess
+}
+
 enum DownloadStatus: Equatable {
     case queued
     case fetchingInfo
     case downloading
     case merging
     case completed
-    case failed(String)
+    case failed(String, recovery: DownloadRecovery? = nil)
     case cancelled
 
     var isActive: Bool {

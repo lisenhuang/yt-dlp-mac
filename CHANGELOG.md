@@ -39,6 +39,15 @@ GitHub Actions [Build & Release](.github/workflows/build.yml) workflow.
 
 ### Fixed
 
+- Failed downloads now link directly to Cookie Settings when a cookies file
+  goes missing or YouTube asks you to sign in. Choose a fresh file or sign in
+  in the selected browser and retry to read its cookies again.
+- Missing download folders are created automatically. If the app cannot
+  create or write to the folder, the failed download explains the problem
+  and lets you choose another folder before retrying.
+- Download folders and cookie files picked in Settings now retain spaces
+  and percent signs in their paths.
+- Downloads now finish updating their status even when yt-dlp exits quickly.
 - Downloads that failed with *"Sign in to confirm you're not a bot"* or `403`
   even though the browser was logged in. The app was reusing a cached cookie
   snapshot that went stale within hours; it now reads live cookies from the
