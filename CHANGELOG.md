@@ -10,6 +10,10 @@ GitHub Actions [Build & Release](.github/workflows/build.yml) workflow.
 
 ### Added
 
+- Settings shows which JavaScript runtime is ready and whether Deno setup
+  is still in progress. The app checks each Deno archive against the release
+  checksum before installation.
+
 - yt-dlp now updates automatically. On every launch the app checks GitHub for a
   newer yt-dlp release and, if the app-managed binary is out of date, downloads
   the latest version in the background. A Homebrew/system or custom yt-dlp you
@@ -39,6 +43,26 @@ GitHub Actions [Build & Release](.github/workflows/build.yml) workflow.
 
 ### Fixed
 
+- Choosing **None** for cookies now persists across launches even if a
+  previously selected cookie file is still saved.
+- File actions now use the final download path even for existing files and
+  filenames with non-English characters.
+
+- Failed downloads now link directly to Cookie Settings when a cookies file
+  goes missing or YouTube asks you to sign in. Choose a fresh file or sign in
+  in the selected browser and retry to read its cookies again.
+- Missing download folders are created automatically. If the app cannot
+  create or write to the folder, the failed download explains the problem
+  and lets you choose another folder before retrying.
+- Download folders and cookie files picked in Settings now retain spaces
+  and percent signs in their paths. The folder bar shows home paths
+  correctly, including the slash after the tilde.
+- Downloads now finish updating their status even when yt-dlp exits quickly.
+- Public YouTube videos can now download without cookies. To prevent `403`
+  errors caused by JavaScript challenges, the app uses an existing Deno or
+  Node.js runtime or installs and updates Deno in the background. Downloads
+  started during initial setup wait up to 60 seconds for the runtime. Updates
+  leave downloads available immediately.
 - Downloads that failed with *"Sign in to confirm you're not a bot"* or `403`
   even though the browser was logged in. The app was reusing a cached cookie
   snapshot that went stale within hours; it now reads live cookies from the

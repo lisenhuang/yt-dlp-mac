@@ -1,12 +1,18 @@
 import Foundation
 
+nonisolated enum DownloadRecovery: Equatable, Sendable {
+    case downloadFolder
+    case cookies(hint: String)
+    case fullDiskAccess
+}
+
 enum DownloadStatus: Equatable {
     case queued
     case fetchingInfo
     case downloading
     case merging
     case completed
-    case failed(String)
+    case failed(String, recovery: DownloadRecovery? = nil)
     case cancelled
 
     var isActive: Bool {
@@ -91,7 +97,7 @@ final class DownloadItem: Identifiable {
 /// Thread-safe state container for tracking download process output.
 final class ProcessOutputState: @unchecked Sendable {
     private let lock = NSLock()
-    nonisolated(unsafe) private var _buffer = ""
+    nonisolated(unsafe) private var _buffer = Data()
     nonisolated(unsafe) private var _lastFilePath: String?
     nonisolated(unsafe) private var _errorMessage: String?
     nonisolated(unsafe) private var _lastEmitTime: Date = .distantPast
@@ -115,20 +121,24 @@ final class ProcessOutputState: @unchecked Sendable {
         return false
     }
 
-    nonisolated func appendToBuffer(_ string: String) -> [String] {
+    nonisolated func appendToBuffer(_ data: Data) -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        _buffer += string
-        var lines = _buffer.components(separatedBy: "\n")
-        _buffer = lines.removeLast()
+        // A pipe read can end in the middle of a UTF-8 character.
+        _buffer.append(data)
+        var lines: [String] = []
+        while let end = _buffer.firstIndex(of: 0x0A) {
+            lines.append(String(decoding: _buffer[..<end], as: UTF8.self))
+            _buffer.removeSubrange(...end)
+        }
         return lines
     }
 
     nonisolated func flushBuffer() -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        let remaining = _buffer
-        _buffer = ""
+        let remaining = String(decoding: _buffer, as: UTF8.self)
+        _buffer.removeAll()
         return remaining.isEmpty ? [] : [remaining]
     }
 
