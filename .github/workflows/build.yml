@@ -64,7 +64,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v$(date -u '+%Y.%m.%d.%H%M')"
+          # Pushes and reruns can finish in the same UTC minute.
+          TAG="v$(date -u '+%Y.%m.%d.%H%M').${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           TITLE="Build $(date -u '+%Y-%m-%d %H:%M') UTC (${GITHUB_SHA::7})"
 
           BODY="Automated build from \`main\`.
@@ -77,6 +78,7 @@ jobs:
 
           gh release create "$TAG" \
             "${{ runner.temp }}/yt-dlp-mac.dmg" \
+            --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes "$BODY" \
             --latest

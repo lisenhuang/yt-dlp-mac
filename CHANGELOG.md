@@ -43,6 +43,8 @@ GitHub Actions [Build & Release](.github/workflows/build.yml) workflow.
 
 ### Fixed
 
+- Releases built in the same minute now have distinct tags. Each tag points
+  to the commit that produced the DMG, even if another push reaches main.
 - Choosing **None** for cookies now persists across launches even if a
   previously selected cookie file is still saved.
 - File actions now use the final download path even for existing files and
