@@ -152,6 +152,8 @@ struct SettingsView: View {
                         .foregroundStyle(.red)
                 }
 
+                LabeledContent("JavaScript runtime", value: manager.runtimeStatus)
+
                 DisclosureGroup("Advanced") {
                     HStack {
                         TextField("Custom yt-dlp path", text: $manager.ytdlpPath)
@@ -218,7 +220,7 @@ struct SettingsView: View {
 
             switch manager.cookieSource {
             case .none:
-                Text("No cookies — some age-restricted or private videos may not work.")
+                Text("Public videos usually work without cookies. The app sets up a JavaScript runtime automatically. Try cookies if YouTube asks you to sign in or confirm you’re not a bot.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -388,7 +390,7 @@ struct SettingsView: View {
         panel.message = "Select the yt-dlp executable"
         panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
         if panel.runModal() == .OK, let url = panel.url {
-            manager.ytdlpPath = url.path()
+            manager.ytdlpPath = url.path
             manager.saveSettings()
             manager.fetchYTDLPVersion()
         }

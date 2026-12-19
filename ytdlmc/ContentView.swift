@@ -160,7 +160,7 @@ struct ContentView: View {
             Image(systemName: "folder.fill")
                 .foregroundStyle(.secondary)
 
-            Text(shortenedPath(manager.downloadPath))
+            Text((manager.downloadPath as NSString).abbreviatingWithTildeInPath)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -395,13 +395,5 @@ struct ContentView: View {
             }
         }
         return false
-    }
-
-    private func shortenedPath(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path()
-        if path.hasPrefix(home) {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
     }
 }
