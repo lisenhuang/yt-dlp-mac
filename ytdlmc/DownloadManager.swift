@@ -109,9 +109,11 @@ final class DownloadManager {
     var isFetchingBrowserCookiesPreview = false
     var browserCookiesCachedAt: Date?
 
-    /// Guards the once-per-launch yt-dlp update check (`onAppear` can fire more
+    /// Guards the once-per-launch setup checks (`onAppear` can fire more
     /// than once for the same window).
     @ObservationIgnored var didCheckForUpdateOnLaunch = false
+    @ObservationIgnored private var jsRuntime: JSRuntime?
+    @ObservationIgnored private var isPreparingJSRuntime = false
 
     enum YTDLPSetupStatus: Equatable {
         case unknown
@@ -319,6 +321,11 @@ final class DownloadManager {
         }
     }
 
+    nonisolated static func jsRuntimeArgs(_ runtime: JSRuntime?) -> [String] {
+        guard let runtime else { return [] }
+        return ["--js-runtimes", "\(runtime.name):\(runtime.path)"]
+    }
+
     // MARK: - Full Disk Access
 
     /// Safari's cookie store lives in OS-protected locations that require Full Disk Access.
@@ -497,6 +504,31 @@ final class DownloadManager {
         }
     }
 
+    /// Publish initial setup synchronously so the first download can see it.
+    private func setupJSRuntime() {
+        isPreparingJSRuntime = true
+        Task.detached {
+            if let (runtime, version) = JSRuntime.resolve() {
+                await MainActor.run {
+                    self.jsRuntime = runtime
+                    self.isPreparingJSRuntime = false
+                }
+                guard runtime.path == JSRuntime.managedDeno.path,
+                      let tag = await Self.fetchLatestReleaseTag(repository: "denoland/deno"),
+                      tag.hasPrefix("v"),
+                      String(tag.dropFirst()).compare(version, options: .numeric) == .orderedDescending
+                else { return }
+            }
+
+            // Keep the current runtime (or no flags) on failure. Retry next launch.
+            let deno = try? await JSRuntime.installDeno()
+            await MainActor.run {
+                if let deno { self.jsRuntime = deno }
+                self.isPreparingJSRuntime = false
+            }
+        }
+    }
+
     /// Called on launch: installs yt-dlp if missing, otherwise checks GitHub for a
     /// newer release and updates the app-managed binary automatically. Runs once
     /// per launch.
@@ -508,6 +540,7 @@ final class DownloadManager {
     func autoUpdateYTDLPIfNeeded() {
         if didCheckForUpdateOnLaunch { return }
         didCheckForUpdateOnLaunch = true
+        setupJSRuntime()
 
         guard ytdlpFound else {
             installOrUpdateYTDLP()
@@ -518,11 +551,11 @@ final class DownloadManager {
         let isAppManaged = (path == Self.bundledYTDLPPath)
 
         Task.detached {
-            let installed = Self.getVersionSync(ytdlpPath: path)
+            let installed = Self.getVersionSync(executablePath: path)
             await MainActor.run { self.ytdlpVersion = installed }
 
             guard isAppManaged,
-                  let latest = await Self.fetchLatestYTDLPVersion(),
+                  let latest = await Self.fetchLatestReleaseTag(repository: "yt-dlp/yt-dlp"),
                   !latest.isEmpty, !installed.isEmpty, latest != installed
             else { return }
 
@@ -530,11 +563,11 @@ final class DownloadManager {
         }
     }
 
-    /// Fetches the latest stable yt-dlp release tag (e.g. "2026.06.09") from GitHub.
+    /// Fetches the latest stable release tag from GitHub.
     /// Returns `nil` on any network/parse error so callers can simply keep the
     /// currently installed binary.
-    nonisolated static func fetchLatestYTDLPVersion() async -> String? {
-        guard let url = URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest") else {
+    nonisolated static func fetchLatestReleaseTag(repository: String) async -> String? {
+        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest") else {
             return nil
         }
         var request = URLRequest(url: url)
@@ -556,24 +589,25 @@ final class DownloadManager {
         guard ytdlpFound else { return }
         let path = ytdlpPath
         Task.detached {
-            let version = Self.getVersionSync(ytdlpPath: path)
+            let version = Self.getVersionSync(executablePath: path)
             await MainActor.run {
                 self.ytdlpVersion = version
             }
         }
     }
 
-    nonisolated static func getVersionSync(ytdlpPath: String) -> String {
+    nonisolated static func getVersionSync(executablePath: String) -> String {
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: ytdlpPath)
+        process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = ["--version"]
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            process.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return "" }
             return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         } catch {
             return ""
@@ -684,6 +718,40 @@ final class DownloadManager {
 
     // MARK: - Download Execution
 
+    nonisolated static func jsRuntimeWaitInterval(
+        runtime: JSRuntime?, setupInProgress: Bool, remaining: Duration
+    ) -> Duration? {
+        guard runtime == nil, setupInProgress, remaining > .zero else { return nil }
+        return min(remaining, .milliseconds(200))
+    }
+
+    /// Bound each download's wait without cancelling setup shared by other items.
+    private func prepareForMetadata(
+        _ item: DownloadItem, activityToken: UUID, cookieSource: CookieSource
+    ) async throws -> JSRuntime? {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(60))
+        while true {
+            try Task.checkCancellation()
+            guard item.activityToken == activityToken else { throw CancellationError() }
+            guard let interval = Self.jsRuntimeWaitInterval(
+                runtime: jsRuntime, setupInProgress: isPreparingJSRuntime,
+                remaining: clock.now.duration(to: deadline)
+            ) else { break }
+
+            if item.downloadStage.isEmpty {
+                item.downloadStage = "Preparing JavaScript runtime…"
+            }
+            try await Task.sleep(for: interval)
+        }
+
+        item.downloadStage = ""
+        if cookieSource == .browser {
+            noteBrowserCookiesRead()
+        }
+        return jsRuntime
+    }
+
     func startNextDownloads() {
         let slotsAvailable = maxConcurrentDownloads - activeCount
         guard slotsAvailable > 0 else { return }
@@ -709,11 +777,17 @@ final class DownloadManager {
         let outputFmt = item.quality.outputFormat
         let isAudioOnly = item.quality == .audioOnly
 
-        if cookieSrc == .browser {
-            noteBrowserCookiesRead()
-        }
-
         let workerTask = Task.detached {
+            let metadataRuntime: JSRuntime?
+            do {
+                metadataRuntime = try await self.prepareForMetadata(
+                    item, activityToken: activityToken, cookieSource: cookieSrc
+                )
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+
             // Read cookies straight from the browser on every download (exactly
             // like `yt-dlp --cookies-from-browser …`) so YouTube always sees a
             // fresh, unexpired session. We deliberately do NOT reuse an exported
@@ -724,12 +798,14 @@ final class DownloadManager {
                 url: url,
                 ytdlpPath: ytdlp,
                 formatString: formatStr,
+                runtime: metadataRuntime,
                 cookieSource: cookieSrc,
                 cookieBrowser: cookieBrowser,
                 cookieFile: cookieFile
             )
-            let isStillCurrent = await MainActor.run {
-                item.activityToken == activityToken
+            // Deno may have finished installing while yt-dlp fetched metadata.
+            let (isStillCurrent, downloadRuntime) = await MainActor.run {
+                (item.activityToken == activityToken, self.jsRuntime)
             }
             guard isStillCurrent, !Task.isCancelled else { return }
 
@@ -749,7 +825,8 @@ final class DownloadManager {
             process.executableURL = URL(fileURLWithPath: ytdlp)
             process.environment = Self.shellEnvironment()
 
-            var args: [String] = Self.cookieArgs(source: cookieSrc, browser: cookieBrowser, filePath: cookieFile)
+            var args = Self.jsRuntimeArgs(downloadRuntime)
+            args += Self.cookieArgs(source: cookieSrc, browser: cookieBrowser, filePath: cookieFile)
             args += [
                 "-f", formatStr,
                 "--newline",
@@ -976,12 +1053,14 @@ final class DownloadManager {
         url: String,
         ytdlpPath: String,
         formatString: String,
+        runtime: JSRuntime?,
         cookieSource: CookieSource = .none, cookieBrowser: BrowserChoice = .chrome, cookieFile: String = ""
     ) -> VideoMetadata {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: ytdlpPath)
-        var args = cookieArgs(source: cookieSource, browser: cookieBrowser, filePath: cookieFile)
+        var args = jsRuntimeArgs(runtime)
+        args += cookieArgs(source: cookieSource, browser: cookieBrowser, filePath: cookieFile)
         args += [
             "-f", formatString,
             "--print", "title",
@@ -1173,14 +1252,15 @@ final class DownloadManager {
             return "macOS blocked this app from reading the browser's cookies. Open System Settings → Privacy & Security → Full Disk Access, add and enable \"yt-dlp-mac\", then FULLY QUIT (⌘Q) and reopen the app — the permission only applies to a freshly launched app. Granting access to the yt-dlp binary alone does not work: macOS checks the app that launches yt-dlp, so the app itself needs the permission. Safari in particular keeps its cookies in a protected location, so Full Disk Access is required."
         }
 
-        if lowered.contains("403") || lowered.contains("forbidden") {
+        if lowered.contains("403") || lowered.contains("forbidden")
+            || (cookieSource == .none && lowered.contains("not a bot")) {
             switch cookieSource {
             case .browser:
                 return "This often means the browser session is no longer logged in or YouTube blocked the current request. Close and reopen the browser, confirm you can play the video there, then retry."
             case .file:
                 return "This often means the exported cookies file is stale. Re-export cookies.txt and select it again in Settings before retrying."
             case .none:
-                return "This often needs cookies. Switch Cookie Source to From Browser in Settings and retry."
+                return "Public videos usually work without cookies. YouTube may be checking for bots, or the video may be age-restricted, private, or members-only. Cookies are an optional fallback in Settings."
             }
         }
 

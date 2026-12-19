@@ -39,6 +39,11 @@ GitHub Actions [Build & Release](.github/workflows/build.yml) workflow.
 
 ### Fixed
 
+- Public YouTube videos can now download without cookies. To prevent `403`
+  errors caused by JavaScript challenges, the app uses an existing Deno or
+  Node.js runtime or installs and updates Deno in the background. Downloads
+  started during initial setup wait up to 60 seconds for the runtime. Updates
+  leave downloads available immediately.
 - Downloads that failed with *"Sign in to confirm you're not a bot"* or `403`
   even though the browser was logged in. The app was reusing a cached cookie
   snapshot that went stale within hours; it now reads live cookies from the

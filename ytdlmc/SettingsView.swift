@@ -130,7 +130,7 @@ struct SettingsView: View {
 
                 switch manager.cookieSource {
                 case .none:
-                    Text("No cookies — some age-restricted or private videos may not work.")
+                    Text("Public videos download without cookies. The app installs a JavaScript runtime if needed. Try cookies for age-restricted, private, or members-only videos, or if YouTube checks for bots.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 

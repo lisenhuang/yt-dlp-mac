@@ -19,7 +19,7 @@ No terminal needed — just paste a URL and click Download.
 - ⌨️ **Keyboard shortcuts** — `Cmd+Return` to download, `Cmd+D` to download from clipboard
 - 🔔 **macOS notifications** — get notified when downloads finish
 - 📂 **Open / Reveal** — open completed files or show them in Finder
-- 🍪 **Cookies support** — use a cookies file for age-restricted or private videos
+- 🍪 **No cookies needed for public videos** — the app sets up a JavaScript runtime to handle YouTube’s challenges
 - 🔄 **Auto-install yt-dlp** — downloads yt-dlp automatically on first launch, with one-click updates in Settings
 
 ## 📥 Download
@@ -29,7 +29,7 @@ No terminal needed — just paste a URL and click Download.
 ## 📋 Requirements
 
 - macOS 15.0 or later
-- **No other dependencies** — yt-dlp is automatically downloaded on first launch
+- **No manual setup** — the app installs yt-dlp and uses an existing [supported Deno or Node.js](https://github.com/yt-dlp/yt-dlp/wiki/EJS) runtime. If neither is available, it installs Deno automatically.
 
 ## 🚀 Getting Started
 
@@ -55,7 +55,7 @@ No terminal needed — just paste a URL and click Download.
    ![Open Anyway](assets/screenshot-open-anyway.png)
 
    You only need to do this once.
-4. The app automatically downloads yt-dlp on first launch — no manual installation needed
+4. On first launch, the app sets up yt-dlp and any needed JavaScript runtime in the background.
 
 ## 🎯 Usage
 
@@ -88,15 +88,14 @@ Open Settings via the gear icon or `Cmd+,`.
 | 🎚️ **Default Quality** | Quality preset for new downloads |
 | ⚡ **Max Concurrent Downloads** | How many videos download at once (1–10) |
 | 🔧 **yt-dlp** | Auto-installed; shows version with one-click Update button |
-| 🍪 **Cookies** | Read cookies directly from your browser for age-restricted or private videos |
+| 🍪 **Cookies** | Optional — use your browser or a `cookies.txt` file |
 
 ### 🍪 Cookies
 
-Some videos require authentication. To use cookies:
+Leave **Cookie Source** set to **None** for public videos. The app uses JavaScript to handle YouTube’s challenges. Try cookies only for age-restricted, private, or members-only videos you can access, or if YouTube asks you to confirm you’re not a bot.
 
 1. Open Settings → Cookies
-2. Select **From Browser** and pick your browser (Chrome, Safari, Firefox, etc.)
-3. yt-dlp reads cookies directly — no extensions or manual export needed
+2. Select **From Browser** to read fresh cookies from your browser on each download, or **From File** to choose a `cookies.txt` file
 
 #### 🔓 Full Disk Access (required for Safari)
 

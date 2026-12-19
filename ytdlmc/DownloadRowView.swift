@@ -136,7 +136,7 @@ struct DownloadRowView: View {
 
     private var fetchingInfoView: some View {
         HStack(spacing: 6) {
-            Text("Fetching video info…")
+            Text(item.downloadStage.isEmpty ? "Fetching video info…" : item.downloadStage)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
